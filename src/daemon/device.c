@@ -16,6 +16,8 @@ pthread_cond_t macrovar[DEV_MAX] = { [0 ... DEV_MAX-1] = PTHREAD_COND_INITIALIZE
 pthread_cond_t macroint[DEV_MAX];                                                           ///< Should a macro thread's sleep be interrupted, due to repeated key press?
 pthread_mutex_t interruptmutex[DEV_MAX] = { [0 ... DEV_MAX-1] = PTHREAD_MUTEX_INITIALIZER };///< Used for interrupt transfers
 pthread_cond_t interruptcond[DEV_MAX];                                                      ///< Same as above
+pthread_mutex_t pollmutex[DEV_MAX] = { [0 ... DEV_MAX-1] = PTHREAD_MUTEX_INITIALIZER };     ///< Used to wake/stop poll threads
+pthread_cond_t pollcond[DEV_MAX];                                                           ///< Same as above
 pthread_mutex_t childrenmutex[DEV_MAX] = { [0 ... DEV_MAX-1] = PTHREAD_MUTEX_INITIALIZER };
 
 ///
@@ -129,7 +131,8 @@ int init_cond_monotonic(void) {
     // pthread_cond_init
     for(int i = 0 ; i < DEV_MAX ; i++) {
         if(pthread_cond_init(&interruptcond[i], &monotonic_condattr) ||
-           pthread_cond_init(&macroint[i], &monotonic_condattr))
+           pthread_cond_init(&macroint[i], &monotonic_condattr) ||
+           pthread_cond_init(&pollcond[i], &monotonic_condattr))
             return 1;
     }
 

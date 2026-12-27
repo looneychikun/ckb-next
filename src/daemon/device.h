@@ -60,6 +60,12 @@ extern pthread_mutex_t interruptmutex[DEV_MAX];
 extern pthread_cond_t interruptcond[DEV_MAX];
 #define intcond(kb) (interruptcond + INDEX_OF(kb, keyboard))
 
+// Mutex and condvar used to wake/stop each device's poll thread cleanly
+extern pthread_mutex_t pollmutex[DEV_MAX];
+#define pmutex(kb) (pollmutex + INDEX_OF(kb, keyboard))
+extern pthread_cond_t pollcond[DEV_MAX];
+#define pcond(kb) (pollcond + INDEX_OF(kb, keyboard))
+
 // Mutex to access the children for each device
 extern pthread_mutex_t childrenmutex[DEV_MAX];
 #define cmutex(kb) (childrenmutex + INDEX_OF(kb, keyboard))

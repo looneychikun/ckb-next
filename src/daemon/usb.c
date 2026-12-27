@@ -630,15 +630,23 @@ int revertusb(usbdevice* kb){
 /// and if this is successful also, return the result of the device depenten updatergb() with force=true.
 ///
 int _resetusb(usbdevice* kb, const char* file, int line){
+    if(reset_stop)
+        return -2;
     // Perform a USB reset
     DELAY_100MS();
+    if(reset_stop)
+        return -2;
     int res = os_resetusb(kb, file, line);
     if(res)
         return res;
     DELAY_100MS();
+    if(reset_stop)
+        return -2;
     // Re-initialize the device
     if(kb->vtable.start(kb, kb->active) != 0)
         return -1;
+    if(reset_stop)
+        return -2;
     if(kb->vtable.updatergb(kb, 1) != 0)
         return -1;
     return 0;
@@ -672,7 +680,7 @@ int usb_tryreset(usbdevice* kb){
     if(reset_stop)
         return -1;
     ckb_info("Attempting reset...");
-    while(1){
+    for(int retries = 0; retries < 3; retries++){
         int res = resetusb(kb);
         if(!res){
             ckb_info("Reset success");
@@ -821,8 +829,11 @@ int closeusb(usbdevice* kb){
 
         // Shut down the device polling thread
         if(kb->pollthread){
-            // Unlock dmutex to allow pollthread to quit
-            pthread_kill(*kb->pollthread, SIGUSR2);
+            // Signal the poll thread via condvar so it cannot miss the wakeup
+            pthread_mutex_lock(pmutex(kb));
+            kb->shutdown_pollthread = 1;
+            pthread_cond_broadcast(pcond(kb));
+            pthread_mutex_unlock(pmutex(kb));
             pthread_join(*kb->pollthread, NULL);
             free(kb->pollthread);
             kb->pollthread = NULL;
@@ -889,6 +900,8 @@ void print_urb_buffer(const char* prefix, const unsigned char* buffer, int actua
 void reactivate_devices(){
     ckb_info("System has woken from sleep");
     for(int i = 1; i < DEV_MAX; i++){
+        if(reset_stop)
+            break;
         usbdevice* kb = keyboard + i;
         queued_mutex_lock(dmutex(kb));
         if(kb->status == DEV_STATUS_CONNECTED && !NEEDS_FW_UPDATE(kb) && kb->active){
