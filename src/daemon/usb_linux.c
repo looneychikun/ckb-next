@@ -11,6 +11,8 @@
 extern _Atomic int reset_stop;
 extern int enable_experimental;
 
+static void wait_until_suspend_reclaimed(void);
+
 /// \details
 /// \brief all open usb devices have their system path names here in this array.
 static char kbsyspath[DEV_MAX][FILENAME_MAX];
@@ -88,6 +90,34 @@ int os_usb_interrupt_out(usbdevice* kb, unsigned int ep, unsigned int len, uchar
 /// 7. return null
 ///
 
+static int resubmit_urbs(usbdevice* kb, int fd, struct usbdevfs_urb* urbs, bool* submitted, int ifcount, int* submitted_count){
+    int failed = 0;
+    for(int i = 0; i < ifcount; i++){
+        if(submitted[i])
+            continue;
+        if(reset_stop || kb->handle - 1 != fd || kb->status == DEV_STATUS_DISCONNECTING || kb->status == DEV_STATUS_DISCONNECTED)
+            return -1;
+        if(ioctl(fd, USBDEVFS_SUBMITURB, urbs + i) == 0){
+            submitted[i] = true;
+            (*submitted_count)++;
+        } else {
+            int submiterrno = errno;
+            if(submiterrno == ENODEV || submiterrno == EBADF)
+                return -1;
+            if(submiterrno == EPIPE){
+                ioctl(fd, USBDEVFS_CLEAR_HALT, &urbs[i].endpoint);
+                if(ioctl(fd, USBDEVFS_SUBMITURB, urbs + i) == 0){
+                    submitted[i] = true;
+                    (*submitted_count)++;
+                    continue;
+                }
+            }
+            failed = 1;
+        }
+    }
+    return failed;
+}
+
 void* os_inputmain(void* context){
     usbdevice* kb = context;
     int fd = kb->handle - 1;
@@ -101,6 +131,8 @@ void* os_inputmain(void* context){
 
     /// Get an usbdevfs_urb data structure and clear it via memset()
     struct usbdevfs_urb urbs[USB_EP_MAX] = {0};
+    bool submitted[USB_EP_MAX] = { false };
+    int submitted_count = 0;
 
     /// Query udev for wMaxPacketSize on each endpoint, due to certain devices sending more data than the max defined, causing all sorts of issues.
     /// A syspath example would be:
@@ -173,7 +205,10 @@ void* os_inputmain(void* context){
         urbs[ifcount].type = USBDEVFS_URB_TYPE_INTERRUPT;
         urbs[ifcount].endpoint = ep;
         urbs[ifcount].buffer = malloc(size);
-        ioctl(fd, USBDEVFS_SUBMITURB, urbs + ifcount);
+        if(ioctl(fd, USBDEVFS_SUBMITURB, urbs + ifcount) == 0){
+            submitted[ifcount] = true;
+            submitted_count++;
+        }
         // Clean up
         free(finalpath);
         ifcount++;
@@ -181,7 +216,26 @@ void* os_inputmain(void* context){
 
     udev_enumerate_unref(enumerate);
     /// The userSpaceFS knows the URBs now, so start monitoring input
+    int resubmit_retries = 0;
     while (1) {
+        // Ensure all endpoints have an active URB queued.
+        // During suspend/resume or USB resets, interfaces may be temporarily unclaimed;
+        // retry submitting instead of permanently dropping URBs or killing this thread.
+        if(submitted_count < ifcount){
+            wait_until_suspend_reclaimed();
+            int subres = resubmit_urbs(kb, fd, urbs, submitted, ifcount, &submitted_count);
+            if(subres < 0)
+                break;
+            if(subres > 0 && (submitted_count == 0 || resubmit_retries < 100)){
+                resubmit_retries++;
+                struct timespec sleep_for = { .tv_nsec = 50 * 1000000 };
+                clock_nanosleep(CLOCK_MONOTONIC, 0, &sleep_for, NULL);
+                continue;
+            }
+            if(subres == 0)
+                resubmit_retries = 0;
+        }
+
         struct usbdevfs_urb* urb = NULL;
 
         /// if the ioctl returns something != 0, let's have a deeper look what happened.
@@ -189,16 +243,32 @@ void* os_inputmain(void* context){
         int res = ioctl(fd, USBDEVFS_REAPURB, &urb);
         if (res) {
             int ioctlerrno = errno;
-            wait_until_suspend_processed();
-            if (ioctlerrno == ENODEV || ioctlerrno == ENOENT || ioctlerrno == ESHUTDOWN)
-                // Stop the thread if the handle closes
+            wait_until_suspend_reclaimed();
+            if (ioctlerrno == ENODEV || ioctlerrno == EBADF || reset_stop || kb->handle - 1 != fd ||
+                kb->status == DEV_STATUS_DISCONNECTING || kb->status == DEV_STATUS_DISCONNECTED)
+                // Stop the thread if the handle closes or device disconnects
                 break;
-            else if(ioctlerrno == EPIPE && urb){
-                /// If just an EPIPE ocurred, give the device a CLEAR_HALT and resubmit the URB.
+            if (ioctlerrno == ENOENT || ioctlerrno == ESHUTDOWN) {
+                // All pending URBs were cancelled (e.g., during suspend or USB reset);
+                // retry submitting them on the next iteration instead of exiting.
+                memset(submitted, 0, sizeof(submitted));
+                submitted_count = 0;
+                struct timespec sleep_for = { .tv_nsec = 50 * 1000000 };
+                clock_nanosleep(CLOCK_MONOTONIC, 0, &sleep_for, NULL);
+                continue;
+            }
+            if(ioctlerrno == EPIPE && urb){
+                int idx = (int)(urb - urbs);
+                if(idx >= 0 && idx < ifcount && submitted[idx]){
+                    submitted[idx] = false;
+                    submitted_count--;
+                }
+                /// If just an EPIPE occurred, give the device a CLEAR_HALT and resubmit the URB.
                 ioctl(fd, USBDEVFS_CLEAR_HALT, &urb->endpoint);
-                // Re-submit the URB
-                if(urb)
-                    ioctl(fd, USBDEVFS_SUBMITURB, urb);
+                if(ioctl(fd, USBDEVFS_SUBMITURB, urb) == 0 && idx >= 0 && idx < ifcount){
+                    submitted[idx] = true;
+                    submitted_count++;
+                }
                 urb = NULL;
             }
             continue;
@@ -208,15 +278,34 @@ void* os_inputmain(void* context){
         /// Lock all following actions with imutex.
         ///
         if (urb) {
-            // If we're shutting down, don't submit another urb, or try to process the data on this one
-            if(urb->status == -ESHUTDOWN && reset_stop)
+            int idx = (int)(urb - urbs);
+            if(idx >= 0 && idx < ifcount && submitted[idx]){
+                submitted[idx] = false;
+                submitted_count--;
+            }
+
+            // If we're shutting down or disconnecting, don't submit another urb, or try to process the data on this one
+            if((urb->status == -ESHUTDOWN && reset_stop) || kb->handle - 1 != fd ||
+               kb->status == DEV_STATUS_DISCONNECTING || kb->status == DEV_STATUS_DISCONNECTED)
                 break;
 
-            process_input_urb(kb, urb->buffer, urb->actual_length, urb->endpoint);
+            if(urb->status == 0)
+                process_input_urb(kb, urb->buffer, urb->actual_length, urb->endpoint);
+            else if(urb->status == -EPIPE)
+                ioctl(fd, USBDEVFS_CLEAR_HALT, &urb->endpoint);
 
             /// Re-submit the URB for the next run.
-            if (ioctl(fd, USBDEVFS_SUBMITURB, urb)) {
-                wait_until_suspend_processed();
+            if (ioctl(fd, USBDEVFS_SUBMITURB, urb) == 0) {
+                if(idx >= 0 && idx < ifcount){
+                    submitted[idx] = true;
+                    submitted_count++;
+                }
+            } else {
+                int submiterrno = errno;
+                if(submiterrno == ENODEV || submiterrno == EBADF)
+                    break;
+                wait_until_suspend_reclaimed();
+                // Any unsubmitted URBs (including this one) will be retried at the top of the loop
             }
             urb = NULL;
         }
@@ -227,7 +316,8 @@ void* os_inputmain(void* context){
     /// free the URB buffers and return a null pointer as thread exit code.
     ckb_info("Stopping input thread for %s%d", devpath, index);
     for(int i = 0; i < ifcount; i++){
-        ioctl(fd, USBDEVFS_DISCARDURB, urbs + i);
+        if(submitted[i] && kb->handle - 1 == fd)
+            ioctl(fd, USBDEVFS_DISCARDURB, urbs + i);
         free(urbs[i].buffer);
     }
     return 0;
@@ -321,7 +411,7 @@ static int usbclaim(usbdevice* kb){
             struct usbdevfs_ioctl ctl = { i, USBDEVFS_DISCONNECT, 0 };
             ioctl(kb->handle - 1, USBDEVFS_IOCTL, &ctl);
             if(ioctl(kb->handle - 1, USBDEVFS_CLAIMINTERFACE, &i)) {
-                if (errno == EBUSY && retries < 50) {
+                if (errno == EBUSY && retries < 50 && !reset_stop) {
                     retries++;
                     struct timespec sleep_for = { .tv_nsec = 100 * 1000000 };
                     clock_nanosleep(CLOCK_MONOTONIC, 0, &sleep_for, NULL);
@@ -643,7 +733,7 @@ static void graceful_suspend_resume() {
     // Retry for at most 5 seconds.
     // XXX: Is 5s too much? It might be possible for interfaces to be left
     // unclaimed indefinitely.
-    for (int try = 0; suspend_run && try < 50; try++) {
+    for (int try = 0; suspend_run && !reset_stop && try < 50; try++) {
         bool drivers_attached = true;
         for (int i = 1; i < DEV_MAX; i++) {
             usbdevice* kb = keyboard + i;
@@ -681,7 +771,7 @@ static void graceful_suspend_resume() {
     }
     // If some interfaces are now claimed by a driver other than usbfs (or
     // none), attemt to reclaim them.
-    for (int i = 1; i < DEV_MAX; i++) {
+    for (int i = 1; suspend_run && !reset_stop && i < DEV_MAX; i++) {
         usbdevice* kb = keyboard + i;
         queued_mutex_lock(dmutex(kb));
         if (kb->status == DEV_STATUS_CONNECTED && kb->active) {
@@ -741,6 +831,7 @@ static time_t get_clock_monotonic_seconds() {
 static pthread_mutex_t suspend_check_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t suspend_check_cond = PTHREAD_COND_INITIALIZER;
 static time_t prev_suspend_check_time;
+static bool suspend_reactivating = false;
 
 void* suspend_check() {
     time_t current_time = get_clock_monotonic_seconds();
@@ -752,12 +843,18 @@ void* suspend_check() {
     bool woke_up = false;
     while(suspend_run){
         clock_nanosleep(CLOCK_MONOTONIC, 0, &(struct timespec) {.tv_sec = 2}, NULL);
+        if(!suspend_run)
+            break;
         current_time = get_clock_monotonic_seconds();
 
         if (prev_suspend_check_time + 4 < current_time) {
+            pthread_mutex_lock(&suspend_check_mutex);
+            suspend_reactivating = true;
+            pthread_mutex_unlock(&suspend_check_mutex);
+
             graceful_suspend_resume();
-            // Some time might have passed, get a fresh timestamp so other
-            // threads can continue
+            // Some time might have passed, get a fresh timestamp so input
+            // threads can resume and resubmit URBs before reactivate_devices()
             current_time = get_clock_monotonic_seconds();
             woke_up = true;
         }
@@ -768,26 +865,48 @@ void* suspend_check() {
         pthread_mutex_unlock(&suspend_check_mutex);
 
         if(woke_up){
-            reactivate_devices();
+            if(suspend_run && !reset_stop)
+                reactivate_devices();
+            pthread_mutex_lock(&suspend_check_mutex);
+            suspend_reactivating = false;
+            pthread_cond_broadcast(&suspend_check_cond);
+            pthread_mutex_unlock(&suspend_check_mutex);
             woke_up = false;
         }
     }
     return NULL;
 }
 
-void wait_until_suspend_processed() {
-    // Prevent other threads from doing anything after waking from suspend and
-    // before the suspend thread has finished reactivate_devices().
-    // If necessary, this could be optimized by first checking an _Atomic
-    // representing prev_suspend_check_time instead of locking the shared mutex
-    // directly.
-
+static void wait_until_suspend_reclaimed(void) {
+    // Wait until graceful_suspend_resume() has reclaimed USB interfaces after
+    // waking from suspend, so input threads can resubmit URBs before
+    // reactivate_devices() sends control/bragi packets.
     time_t current_time = get_clock_monotonic_seconds();
     pthread_mutex_lock(&suspend_check_mutex);
     while (suspend_run && prev_suspend_check_time + 4 < current_time) {
         pthread_cond_wait(&suspend_check_cond, &suspend_check_mutex);
         current_time = get_clock_monotonic_seconds();
     }
+    pthread_mutex_unlock(&suspend_check_mutex);
+}
+
+void wait_until_suspend_processed() {
+    // Prevent other threads from doing anything after waking from suspend and
+    // before the suspend thread has finished reactivate_devices().
+    time_t current_time = get_clock_monotonic_seconds();
+    pthread_mutex_lock(&suspend_check_mutex);
+    while (suspend_run && (suspend_reactivating || prev_suspend_check_time + 4 < current_time)) {
+        pthread_cond_wait(&suspend_check_cond, &suspend_check_mutex);
+        current_time = get_clock_monotonic_seconds();
+    }
+    pthread_mutex_unlock(&suspend_check_mutex);
+}
+
+void usb_stop_suspend(void) {
+    pthread_mutex_lock(&suspend_check_mutex);
+    suspend_run = 0;
+    suspend_reactivating = false;
+    pthread_cond_broadcast(&suspend_check_cond);
     pthread_mutex_unlock(&suspend_check_mutex);
 }
 
@@ -870,7 +989,8 @@ int usbmain(){
         }
     }
     udev_monitor_unref(monitor);
-    suspend_run = 0;
+    usb_stop_suspend();
+    pthread_kill(suspend_thread, SIGUSR2);
     pthread_join(suspend_thread, NULL);
 
     return 0;

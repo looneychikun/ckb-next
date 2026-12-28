@@ -11,34 +11,67 @@
 #include "utils.h"
 #include "led.h"
 
+// usb.c
+extern _Atomic int reset_stop;
+
 // CUE polls devices every 52 seconds
-const struct timespec bragi_poll_delay = { .tv_sec = 50 };
+#define BRAGI_POLL_DELAY_SEC 50
 
 void* bragi_poll_thread(void* ctx){
     uchar poll_pkt[BRAGI_JUMBO_SIZE] = {0x08, 0x12};
     usbdevice* kb = ctx;
-    int ret;
-    while(!(ret = clock_nanosleep(CLOCK_MONOTONIC, 0, &bragi_poll_delay, NULL))){
+    pthread_mutex_lock(pmutex(kb));
+    while(!kb->shutdown_pollthread){
+        struct timespec ts = { 0 };
+        int ret;
+#ifdef OS_MAC
+        ts.tv_sec = BRAGI_POLL_DELAY_SEC;
+        ret = pthread_cond_timedwait_relative_np(pcond(kb), pmutex(kb), &ts);
+#else
+        if(clock_gettime(CLOCK_MONOTONIC, &ts)){
+            ckb_err("ckb%d: clock_gettime failed in bragi poll thread", INDEX_OF(kb, keyboard));
+            break;
+        }
+        ts.tv_sec += BRAGI_POLL_DELAY_SEC;
+        ret = pthread_cond_timedwait(pcond(kb), pmutex(kb), &ts);
+#endif
+        if(kb->shutdown_pollthread)
+            break;
+        if(ret != ETIMEDOUT)
+            continue;
+
+        pthread_mutex_unlock(pmutex(kb));
+
+        wait_until_suspend_processed();
+        if(kb->shutdown_pollthread)
+            goto done;
+
         queued_mutex_lock(dmutex(kb));
-        if(kb->active){
+        if(!kb->shutdown_pollthread && kb->status == DEV_STATUS_CONNECTED && kb->active){
             uchar poll_response[BRAGI_JUMBO_SIZE] = {0};
             if(usbrecv(kb, poll_pkt, sizeof(poll_response), poll_response)){
                 if(poll_response[1] != 0x12)
                     ckb_err("ckb%d: Invalid bragi poll response (0x%hhx)", INDEX_OF(kb, keyboard), poll_response[1]);
-            } else {
+            } else if(!kb->shutdown_pollthread && !reset_stop) {
                 ckb_err("ckb%d: Error sending bragi poll packet", INDEX_OF(kb, keyboard));
             }
         }
         queued_mutex_unlock(dmutex(kb));
+
+        pthread_mutex_lock(pmutex(kb));
     }
-    ckb_info("ckb%d: Bragi poll thread shutting down due to %d (%s)", INDEX_OF(kb, keyboard), ret, strerror(ret));
+    pthread_mutex_unlock(pmutex(kb));
+done:
+    ckb_info("ckb%d: Bragi poll thread shutting down", INDEX_OF(kb, keyboard));
     return NULL;
 }
 
 static int setactive_bragi(usbdevice* kb, int active){
     if(active == BRAGI_MODE_HARDWARE){
-        bragi_close_handle(kb, BRAGI_LIGHTING_HANDLE);
-        bragi_close_handle(kb, BRAGI_2ND_LIGHTING_HANDLE);
+        if(bragi_close_handle(kb, BRAGI_LIGHTING_HANDLE) < 0 && reset_stop)
+            return 1;
+        if(bragi_close_handle(kb, BRAGI_2ND_LIGHTING_HANDLE) < 0 && reset_stop)
+            return 1;
     }
 
     const int ckb_id = INDEX_OF(kb, keyboard);
@@ -66,6 +99,7 @@ static int setactive_bragi(usbdevice* kb, int active){
     if(!kb->pollthread){
         kb->pollthread = malloc(sizeof(pthread_t));
         if(kb->pollthread){
+            kb->shutdown_pollthread = 0;
             int err = pthread_create(kb->pollthread, 0, bragi_poll_thread, kb);
             if(err != 0){
                 ckb_err("ckb%d: Failed to create bragi poll thread", ckb_id);

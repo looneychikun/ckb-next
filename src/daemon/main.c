@@ -33,12 +33,13 @@ void timespec_add(struct timespec* timespec, int64_t nanoseconds){
 /// function is called if the daemon received a sigterm
 /// In this case, locking the device-mutex is ok.
 static void quit() {
-    // Abort any USB resets in progress
+    // Abort any USB resets or suspend waits in progress
     reset_stop = 1;
+    usb_stop_suspend();
     // Before closing, set all keyboards back to HID input mode so that the stock driver can still talk to them
     for(int i = 1; i < DEV_MAX; i++){
         queued_mutex_lock(devmutex + i);
-        if((keyboard + i)->status == DEV_STATUS_CONNECTING || (keyboard + i)->status == DEV_STATUS_CONNECTED)
+        if((keyboard + i)->status == DEV_STATUS_CONNECTED)
             revertusb(keyboard + i);
         queued_mutex_unlock(devmutex + i);
     }

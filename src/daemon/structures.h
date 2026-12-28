@@ -351,6 +351,7 @@ typedef struct usbdevice_ {
     protocol_t protocol;
     // Poll thread
     pthread_t* pollthread;
+    _Atomic int shutdown_pollthread;
     // Size in bytes of the primary output endpoint
     int out_ep_packet_size;
 #ifndef NDEBUG

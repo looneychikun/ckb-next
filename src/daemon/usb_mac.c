@@ -1084,4 +1084,8 @@ void wait_until_suspend_processed() {
     // the function is called in appropriate places.
 }
 
+void usb_stop_suspend(void) {
+    // No-op: currently only used on Linux.
+}
+
 #endif

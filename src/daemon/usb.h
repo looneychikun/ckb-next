@@ -456,4 +456,7 @@ int os_usb_interrupt_out(usbdevice* kb, unsigned int ep, unsigned int len, uchar
 /// \warning dmutex may NOT be held by the calling thread.
 void wait_until_suspend_processed();
 
+/// \brief Stop the suspend monitoring thread and wake any threads waiting on it.
+void usb_stop_suspend(void);
+
 #endif  // USB_H
