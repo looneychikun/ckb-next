@@ -2,8 +2,8 @@
 
 pkgname=ckb-next-looney-git
 _pkgname=ckb-next
-_branch=fix/suspend-and-shutdown-reliability
-pkgver=0.6.5.r0.geec8a0d4
+_branch=master
+pkgver=0.6.5.r3.g1608cce1
 pkgrel=1
 pkgdesc="Corsair Keyboard and Mouse RGB Driver (patched for Bragi suspend/resume & shutdown hangs)"
 arch=('x86_64')

@@ -1,6 +1,6 @@
 # ckb-next-looney-git (Arch / CachyOS PKGBUILD)
 
-Local Arch / CachyOS packaging for [LoONeYChIKuN's `ckb-next` fork](https://github.com/looneychikun/ckb-next/pull/1) (`fix/suspend-and-shutdown-reliability` branch), which fixes Bragi suspend/resume URB loss and daemon shutdown/reboot hangs.
+Local Arch / CachyOS packaging for [LoONeYChIKuN's `ckb-next` fork](https://github.com/looneychikun/ckb-next) (`master` branch, including [PR #1](https://github.com/looneychikun/ckb-next/pull/1)), which fixes Bragi suspend/resume URB loss and daemon shutdown/reboot hangs.
 
 ## Build Options
 
