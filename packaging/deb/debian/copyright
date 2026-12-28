@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ckb-next
+Source: https://github.com/looneychikun/ckb-next
+
+Files: *
+Copyright: 2014-2016 ccMSC
+           2017-2026 ckb-next Development Team
+License: GPL-2.0-only
+ On Debian systems, the complete text of the GNU General Public License
+ version 2 can be found in "/usr/share/common-licenses/GPL-2".

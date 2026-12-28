@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ]; then
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active --quiet ckb-next-daemon.service; then
+            systemctl stop ckb-next-daemon.service || true
+        fi
+    fi
+fi
+
+#DEBHELPER#
+
+exit 0

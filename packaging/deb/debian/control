@@ -1,0 +1,33 @@
+Source: ckb-next-looney
+Section: utils
+Priority: optional
+Maintainer: LoONeYChIKuN <looneychikun@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cmake,
+ ninja-build,
+ pkg-config | pkgconf,
+ libpulse-dev,
+ libudev-dev,
+ libxcb1-dev,
+ libxcb-ewmh-dev,
+ libxcb-screensaver0-dev,
+ zlib1g-dev,
+ qt6-base-dev | qtbase5-dev,
+ qt6-tools-dev | qttools5-dev,
+ libquazip1-qt6-dev | libquazip5-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/looneychikun/ckb-next
+
+Package: ckb-next-looney
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, hicolor-icon-theme
+Recommends: qt6-wayland | qtwayland5
+Provides: ckb-next
+Conflicts: ckb-next
+Replaces: ckb-next
+Description: Corsair Keyboard and Mouse RGB Driver (patched fork)
+ ckb-next is an open-source driver for Corsair keyboards and mice.
+ .
+ This package is built from LoONeYChIKuN's patched ckb-next fork, which
+ fixes Bragi suspend/resume URB loss and daemon shutdown/reboot hangs.
