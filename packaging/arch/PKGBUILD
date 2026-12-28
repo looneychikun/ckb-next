@@ -1,0 +1,76 @@
+# Maintainer: LoONeYChIKuN
+
+pkgname=ckb-next-looney-git
+_pkgname=ckb-next
+_branch=fix/suspend-and-shutdown-reliability
+pkgver=0.6.5.r0.geec8a0d4
+pkgrel=1
+pkgdesc="Corsair Keyboard and Mouse RGB Driver (patched for Bragi suspend/resume & shutdown hangs)"
+arch=('x86_64')
+url="https://github.com/looneychikun/ckb-next"
+license=('GPL-2.0-only')
+depends=(
+    'bash'
+    'gcc-libs'
+    'glibc'
+    'hicolor-icon-theme'
+    'libpulse'
+    'libxcb'
+    'qt6-base'
+    'qt6-wayland'
+    'quazip-qt6'
+    'systemd-libs'
+    'wayland'
+    'xcb-util-wm'
+    'zlib'
+)
+makedepends=(
+    'cmake'
+    'git'
+    'ninja'
+    'pkgconf'
+    'qt6-tools'
+    'wayland-protocols'
+)
+provides=("${_pkgname}")
+conflicts=('ckb-next' 'ckb-next-git')
+options=('!debug')
+install="${pkgname}.install"
+source=("${_pkgname}::git+https://github.com/looneychikun/ckb-next.git#branch=${_branch}")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "${_pkgname}"
+    if git describe --long --tags --abbrev=8 >/dev/null 2>&1; then
+        git describe --long --tags --abbrev=8 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        local base
+        base="$(sed -n 's/^set(ckb-next_VERSION "\([^"]*\)")/\1/p' VERSION.cmake)"
+        printf '%s.r%s.g%s\n' "${base:-0.6.5}" "$(git rev-list --count HEAD)" "$(git rev-parse --short=8 HEAD)"
+    fi
+}
+
+build() {
+    cmake -B build -S "${_pkgname}" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib \
+        -DCMAKE_INSTALL_SYSCONFDIR=/etc \
+        -DUDEV_RULE_DIRECTORY=/usr/lib/udev/rules.d \
+        -DSYSTEMD_UNIT_INSTALL_DIR=/usr/lib/systemd/system \
+        -DWITH_GUI=1 \
+        -DPREFER_QT6=1 \
+        -DUSE_WAYLAND=1 \
+        -DUSE_XCB=1 \
+        -DUSE_DBUS_MENU=1 \
+        -DDISABLE_UPDATER=1 \
+        -DFORCE_INIT_SYSTEM=systemd \
+        -DSAFE_INSTALL=0 \
+        -DSAFE_UNINSTALL=0
+
+    cmake --build build
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install build
+}
