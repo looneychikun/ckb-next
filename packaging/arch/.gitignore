@@ -1,0 +1,7 @@
+# makepkg build artifacts
+ckb-next/
+src/
+pkg/
+*.pkg.tar.*
+*.src.tar.*
+*.log

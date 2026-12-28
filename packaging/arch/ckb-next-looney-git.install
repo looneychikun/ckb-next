@@ -1,0 +1,28 @@
+post_install() {
+    cat <<'EOF'
+==> ckb-next-looney-git installed.
+==> To enable and start the daemon:
+==>   sudo systemctl enable --now ckb-next-daemon.service
+==>
+==> GUI autostart is installed to /etc/xdg/autostart/ckb-next.desktop
+==> and can be toggled in your desktop environment's autostart settings.
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> ckb-next-looney-git upgraded.
+==> Restart the daemon to load the updated binary:
+==>   sudo systemctl restart ckb-next-daemon.service
+EOF
+}
+
+pre_remove() {
+    if systemctl is-active --quiet ckb-next-daemon.service 2>/dev/null; then
+        cat <<'EOF'
+==> Note: ckb-next-daemon.service is currently running.
+==> Stop and disable it if removing ckb-next permanently:
+==>   sudo systemctl disable --now ckb-next-daemon.service
+EOF
+    fi
+}
