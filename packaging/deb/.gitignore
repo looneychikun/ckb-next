@@ -1,0 +1,7 @@
+# Debian package build artifacts
+build/
+*.deb
+*.ddeb
+*.changes
+*.buildinfo
+*.log

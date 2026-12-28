@@ -1,0 +1,35 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+ifeq ($(shell dpkg-query -W -f='$${Status}' libquazip1-qt6-dev 2>/dev/null),install ok installed)
+QT_CMAKE_FLAGS := -DPREFER_QT6=1 -DUSE_WAYLAND=1
+else
+QT_CMAKE_FLAGS := -DPREFER_QT6=0 -DUSE_WAYLAND=0
+endif
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_INSTALL_LIBEXECDIR=lib \
+		-DCMAKE_INSTALL_SYSCONFDIR=/etc \
+		-DUDEV_RULE_DIRECTORY=/usr/lib/udev/rules.d \
+		-DSYSTEMD_UNIT_INSTALL_DIR=/usr/lib/systemd/system \
+		-DWITH_GUI=1 \
+		$(QT_CMAKE_FLAGS) \
+		-DUSE_XCB=1 \
+		-DUSE_DBUS_MENU=1 \
+		-DDISABLE_UPDATER=1 \
+		-DFORCE_INIT_SYSTEM=systemd \
+		-DSAFE_INSTALL=0 \
+		-DSAFE_UNINSTALL=0
+
+override_dh_dwz:
+	# Skip dwz DWARF compression for local builds
+
+override_dh_auto_test:
+	# No upstream CTest suite
